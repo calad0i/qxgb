@@ -62,27 +62,6 @@ class QXGBClassifier(XGBClassifier):
         _bias = self.bias if isinstance(self.bias, (int, float)) else self.bias(leaf_values)
         return np.maximum(np.round((leaf_values - _bias) * _scale), 0) / _scale + _bias
 
-    @staticmethod
-    def quantize_latest_leaf(quantizer: Callable[[NDArray], NDArray], bst: Booster):  # type: ignore
-        bst_j = json.loads(bst.save_raw('json'))
-        n_classes = int(bst_j['learner']['learner_model_param']['num_class'])
-        base_score = json.loads(bst_j['learner']['learner_model_param']['base_score'])
-        model_j = bst_j['learner']['gradient_booster']['model']
-        for i, tree in zip(model_j['tree_info'][-n_classes:], model_j['trees'][-n_classes:]):
-            left_child = np.array(tree['left_children'])
-            conds = np.array(tree['split_conditions'])
-            leaf_values = conds[left_child == -1]
-            qleaf_vals = quantizer(leaf_values)
-            bias = np.min(qleaf_vals)
-            qleaf_vals -= bias
-            conds[left_child == -1] = qleaf_vals
-            base_score[i] += bias
-            tree['split_conditions'] = conds.tolist()
-        bst_j['learner']['learner_model_param']['base_score'] = json.dumps(base_score)
-        new_bst = xgb.Booster()
-        new_bst.load_model(bytearray(json.dumps(bst_j), 'utf-8'))
-        return new_bst
-
     def fit(
         self,
         X: ArrayLike,
@@ -97,11 +76,7 @@ class QXGBClassifier(XGBClassifier):
         base_margin_eval_set: Sequence[ArrayLike] | None = None,
         feature_weights: ArrayLike | None = None,
     ) -> 'XGBClassifier':
-        # pylint: disable = attribute-defined-outside-init,too-many-statements
         with config_context(verbosity=self.verbosity):
-            # We keep the n_classes_ as a simple member instead of loading it from
-            # booster in a Python property. This way we can have efficient and
-            # thread-safe prediction.
             if _is_polars_lazyframe(y):
                 y = y.collect()  # type: ignore
             if _is_cudf_df(y) or _is_cudf_ser(y):
